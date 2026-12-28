@@ -1,21 +1,25 @@
+// URL de Google Apps Script (Web App /exec)
+const SHEET_API_URL = "https://script.google.com/macros/s/AKfycbwmJetlz41jPS1NOX-LB1zzF2DsqvxiUXO9bhzaPWSg5IbMmluhonOaE4qWZ6EOSQZ7Cg/exec";
+
 // Número de WhatsApp (con código de país de El Salvador: 503)
 const WHATSAPP_NUMBER = "50376123058";
 
 // Límite base de imágenes (se integrará al Excel y bloqueo al final)
 const IMAGE_LIMIT_BASE = 200;
 const IMAGE_EXPAND_STEP = 100;
+const MAX_IMAGENES_POR_PRODUCTO = 5;
 
 // Todas las tallas que se mostrarán en el modal
 const TODAS_LAS_TALLAS = ["XS", "S", "M", "L", "XL"];
 
-// Categorías fijas del catálogo Miri Sport (solo CONJUNTOS tiene foto por ahora)
+// Categorías de respaldo (si Sheets no responde o está vacía)
 const CATEGORIAS_FIJAS = [
   { nombre: "CONJUNTOS", imagen: "img/13.jpeg" },
   { nombre: "ENTERIZOS", imagen: "img/96.jpeg" },
   { nombre: "SHORTS", imagen: "img/115.jpeg" },
   { nombre: "TOPS", imagen: "img/118.jpeg" },
   { nombre: "LEGGINGS", imagen: "img/121.jpeg" },
-  { nombre: "CALSETAS", imagen: "img/89.jpeg" }
+  { nombre: "CALCETAS", imagen: "img/89.jpeg" }
 ];
 
 // Mapa de respaldo por nombre de color
@@ -67,14 +71,34 @@ const COLOR_MAP = {
   "negro": "#1c1d20"
 };
 
+function normalizarCategoriaNombre(cat) {
+  const limpio = String(cat || "").trim().toUpperCase();
+  if (limpio === "CALSETA" || limpio === "CALSETAS") return "CALCETAS";
+  return limpio || "GENERAL";
+}
+
 function getColorHex(prod) {
-  if (prod && prod.colorHex) return prod.colorHex;
+  if (prod && /^#[0-9a-fA-F]{3,8}$/.test(String(prod.colorHex || "").trim())) {
+    return String(prod.colorHex).trim();
+  }
   const key = (prod?.color || "").trim().toLowerCase();
   return COLOR_MAP[key] || "#d96b94";
 }
 
+function isAccessoryProduct(prod) {
+  const cat = normalizarCategoriaNombre(prod?.categoria);
+  return cat.includes("ACCESORIO");
+}
+
 function isOneSizeProduct(prod) {
-  return (prod?.categoria || "").toUpperCase() === "CALSETAS" || Boolean(prod?.unitalla);
+  const cat = normalizarCategoriaNombre(prod?.categoria);
+  return cat.includes("CALCETA") || cat.includes("MEDIA") || Boolean(prod?.unitalla);
+}
+
+function isOfferProduct(prod) {
+  const cat = normalizarCategoriaNombre(prod?.categoria);
+  const etq = String(prod?.etiqueta || "").trim().toUpperCase();
+  return Boolean(prod?.esOferta) || etq.includes("OFERTA") || cat.includes("OFERTA");
 }
 
 function hasValidPrice(prod) {
@@ -88,6 +112,11 @@ function formatPrice(precio) {
 }
 
 function getStockStatus(prod, talla) {
+  if (isAccessoryProduct(prod)) {
+    return (prod?.etiqueta || "").toUpperCase() === "BAJO PEDIDO"
+      ? "BAJO PEDIDO"
+      : "DISPONIBLE";
+  }
   if (isOneSizeProduct(prod)) {
     return (prod?.etiqueta || "").toUpperCase() === "BAJO PEDIDO"
       ? "BAJO PEDIDO"
@@ -97,12 +126,53 @@ function getStockStatus(prod, talla) {
   return disponibles.includes(talla) ? "ENTREGA INMEDIATA" : "BAJO PEDIDO";
 }
 
+function aplicarLimiteGlobalImagenes(listaProductos, limite = IMAGE_LIMIT_BASE) {
+  let usadas = 0;
+  return listaProductos.map((p) => {
+    const baseImgs = Array.isArray(p?.imagenes) && p.imagenes.length
+      ? p.imagenes
+      : p?.imagen
+        ? [p.imagen]
+        : [];
+
+    const limpias = baseImgs
+      .map((src) => String(src || "").trim())
+      .filter(Boolean)
+      .slice(0, MAX_IMAGENES_POR_PRODUCTO);
+
+    const cupo = Math.max(0, limite - usadas);
+    const recortadas = limpias.slice(0, cupo);
+    usadas += recortadas.length;
+
+    const categoria = normalizarCategoriaNombre(p?.categoria);
+    const esOferta = isOfferProduct(p);
+    let tallas = Array.isArray(p?.tallas) ? p.tallas : [];
+
+    if (isAccessoryProduct({ categoria })) {
+      tallas = [];
+    } else if (isOneSizeProduct({ categoria })) {
+      tallas = ["UNITALLA"];
+    }
+
+    return {
+      ...p,
+      id: Number(p?.id),
+      categoria,
+      esOferta,
+      precio: Number(p?.precio) || 0,
+      tallas,
+      mostrarTallas: tallas.length > 0,
+      imagen: recortadas[0] || "",
+      imagenes: recortadas
+    };
+  });
+}
+
 // Base para contador de imágenes (control final + Excel)
 function getCatalogImageStats(extraBlocks = 0) {
-  const productos = typeof PRODUCTOS !== "undefined" && Array.isArray(PRODUCTOS) ? PRODUCTOS : [];
   const uniqueImages = new Set();
 
-  productos.forEach((p) => {
+  CATALOGO_PRODUCTOS.forEach((p) => {
     if (p?.imagen) uniqueImages.add(String(p.imagen).trim());
     if (Array.isArray(p?.imagenes)) {
       p.imagenes.forEach((src) => src && uniqueImages.add(String(src).trim()));
@@ -118,6 +188,8 @@ function getCatalogImageStats(extraBlocks = 0) {
 }
 
 // Estado global
+let CATALOGO_PRODUCTOS = [];
+let CATEGORIAS_ACTIVAS = [...CATEGORIAS_FIJAS];
 let currentSizeFilter = "TODAS";
 let currentCategoryFilter = "TODAS";
 let cart = JSON.parse(localStorage.getItem("miriSportCart")) || [];
@@ -173,12 +245,91 @@ const cartTotalEl = document.getElementById("cartTotal");
 const checkoutBtn = document.getElementById("checkoutBtn");
 
 // ==========================================
-// MENÚ Y CATEGORÍAS FIJAS
+// CARGA DESDE GOOGLE SHEETS (CON RESPALDO)
+// ==========================================
+async function cargarCatalogoRemoto() {
+  const localFallback = typeof PRODUCTOS !== "undefined" && Array.isArray(PRODUCTOS) ? PRODUCTOS : [];
+
+  if (!SHEET_API_URL || SHEET_API_URL.includes("PEGA_AQUI")) {
+    CATALOGO_PRODUCTOS = aplicarLimiteGlobalImagenes(localFallback, IMAGE_LIMIT_BASE);
+    CATEGORIAS_ACTIVAS = construirCategoriasFinales([], CATALOGO_PRODUCTOS);
+    return;
+  }
+
+  try {
+    const resp = await fetch(`${SHEET_API_URL}?t=${Date.now()}`, { cache: "no-store" });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+
+    const listaRemota = Array.isArray(data)
+      ? data
+      : Array.isArray(data?.productos)
+        ? data.productos
+        : [];
+
+    const catsRemotas = Array.isArray(data?.categorias) ? data.categorias : [];
+    const limiteRemoto = Number(data?.limiteImagenes) || IMAGE_LIMIT_BASE;
+
+    const baseLista = listaRemota.length ? listaRemota : localFallback;
+    CATALOGO_PRODUCTOS = aplicarLimiteGlobalImagenes(baseLista, limiteRemoto);
+    CATEGORIAS_ACTIVAS = construirCategoriasFinales(catsRemotas, CATALOGO_PRODUCTOS);
+  } catch (err) {
+    console.warn("No se pudo leer Google Sheets, usando respaldo local:", err);
+    CATALOGO_PRODUCTOS = aplicarLimiteGlobalImagenes(localFallback, IMAGE_LIMIT_BASE);
+    CATEGORIAS_ACTIVAS = construirCategoriasFinales([], CATALOGO_PRODUCTOS);
+  }
+}
+
+function construirCategoriasFinales(catsRemotas, productos) {
+  const fallbackImg = {};
+  productos.forEach((p) => {
+    if (!fallbackImg[p.categoria] && p.imagen) fallbackImg[p.categoria] = p.imagen;
+  });
+
+  const mapa = new Map();
+
+  CATEGORIAS_FIJAS.forEach((c) => {
+    const nombre = normalizarCategoriaNombre(c.nombre);
+    mapa.set(nombre, { nombre, imagen: c.imagen || fallbackImg[nombre] || "" });
+  });
+
+  catsRemotas.forEach((c) => {
+    const nombre = normalizarCategoriaNombre(typeof c === "string" ? c : c?.nombre);
+    if (!nombre || nombre === "TODOS") return;
+    const imagen = typeof c === "object" && c?.imagen ? String(c.imagen).trim() : "";
+    const prev = mapa.get(nombre);
+    mapa.set(nombre, {
+      nombre,
+      imagen: imagen || prev?.imagen || fallbackImg[nombre] || ""
+    });
+  });
+
+  productos.forEach((p) => {
+    if (!mapa.has(p.categoria)) {
+      mapa.set(p.categoria, {
+        nombre: p.categoria,
+        imagen: fallbackImg[p.categoria] || ""
+      });
+    }
+  });
+
+  if (productos.some((p) => p.esOferta) && !mapa.has("OFERTAS")) {
+    mapa.set("OFERTAS", {
+      nombre: "OFERTAS",
+      imagen: fallbackImg["OFERTAS"] || productos.find((p) => p.esOferta)?.imagen || ""
+    });
+  }
+
+  return Array.from(mapa.values());
+}
+
+// ==========================================
+// MENÚ Y CATEGORÍAS
 // ==========================================
 function renderMenu() {
   if (!menuLinksContainer) return;
 
-  const linksCategorias = CATEGORIAS_FIJAS.map(
+  const linksCategorias = CATEGORIAS_ACTIVAS.map(
     (cat) =>
       `<li><a href="#catalogo" class="menu-link" data-cat="${cat.nombre}">${cat.nombre}</a></li>`
   ).join("");
@@ -200,11 +351,11 @@ function renderMenu() {
 function renderCategories() {
   if (!categoriesGrid) return;
 
-  categoriesGrid.innerHTML = CATEGORIAS_FIJAS.map((cat) => {
+  categoriesGrid.innerHTML = CATEGORIAS_ACTIVAS.map((cat) => {
     const hasPhoto = Boolean(cat.imagen);
     return `
       <div class="category-card ${hasPhoto ? "has-photo" : ""}" onclick="selectCategory('${cat.nombre}')">
-        ${hasPhoto ? `<img src="${cat.imagen}" alt="${cat.nombre}" />` : ""}
+        ${hasPhoto ? `<img src="${cat.imagen}" alt="${cat.nombre}" loading="lazy" />` : ""}
         <span class="category-name">${cat.nombre}</span>
       </div>
     `;
@@ -212,18 +363,19 @@ function renderCategories() {
 }
 
 function selectCategory(catName) {
-  currentCategoryFilter = (catName || "TODAS").toUpperCase();
-  if (currentCategoryFilter === "TODAS") {
+  currentCategoryFilter = normalizarCategoriaNombre(catName || "TODAS");
+  if (currentCategoryFilter === "TODAS" || currentCategoryFilter === "GENERAL") {
+    currentCategoryFilter = "TODAS";
     activeCategoryBadge.classList.add("hidden");
   } else {
     activeCategoryText.textContent = `Categoría: ${currentCategoryFilter}`;
     activeCategoryBadge.classList.remove("hidden");
   }
   renderProducts();
-  document.getElementById("catalogo").scrollIntoView({ behavior: "smooth" });
+  document.getElementById("catalogo")?.scrollIntoView({ behavior: "smooth" });
 }
 
-clearCategoryBtn.addEventListener("click", () => {
+clearCategoryBtn?.addEventListener("click", () => {
   selectCategory("TODAS");
 });
 
@@ -231,16 +383,20 @@ clearCategoryBtn.addEventListener("click", () => {
 // RENDERIZAR PRODUCTOS
 // ==========================================
 function renderProducts() {
-  if (typeof PRODUCTOS === "undefined") return;
-
-  const filtrados = PRODUCTOS.filter((prod) => {
-    const prodCat = (prod.categoria || "").toUpperCase();
+  const filtrados = CATALOGO_PRODUCTOS.filter((prod) => {
+    const prodCat = normalizarCategoriaNombre(prod.categoria);
     const matchCat =
-      currentCategoryFilter === "TODAS" || prodCat === currentCategoryFilter;
+      currentCategoryFilter === "TODAS" ||
+      (currentCategoryFilter === "OFERTAS"
+        ? isOfferProduct(prod)
+        : prodCat === currentCategoryFilter);
+
     const matchSize =
       currentSizeFilter === "TODAS" ||
+      (isAccessoryProduct(prod) && currentSizeFilter === "TODAS") ||
       (isOneSizeProduct(prod) && currentSizeFilter === "UNITALLA") ||
       (Array.isArray(prod.tallas) && prod.tallas.includes(currentSizeFilter));
+
     return matchCat && matchSize;
   });
 
@@ -251,15 +407,23 @@ function renderProducts() {
 
   productsGrid.innerHTML = filtrados
     .map((prod, idx) => {
+      const esAccesorio = isAccessoryProduct(prod);
       const esCalseta = isOneSizeProduct(prod);
-      const actionLabel = esCalseta ? "VER DETALLE (UNITALLA)" : "SELECCIONAR TALLA";
+      const actionLabel = esAccesorio
+        ? "VER DETALLE"
+        : esCalseta
+          ? "VER DETALLE (UNITALLA)"
+          : "SELECCIONAR TALLA";
+
+      const metaExtra = esAccesorio ? "" : esCalseta ? " · Unitalla" : "";
+
       return `
       <article class="product-card" style="animation-delay: ${Math.min(idx * 60, 300)}ms;">
         <div class="product-img-box" onclick="openProductModal(${prod.id})">
-          <img src="${prod.imagen}" alt="${prod.nombre}" />
+          <img src="${prod.imagen}" alt="${prod.nombre}" loading="lazy" />
         </div>
         <h3 class="product-name">${prod.nombre}</h3>
-        <p class="product-color">Color: ${prod.color}${esCalseta ? " · Unitalla" : ""}</p>
+        <p class="product-color">Color: ${prod.color}${metaExtra}</p>
         <p class="product-price">${formatPrice(prod.precio)}</p>
         <button class="btn-outline" onclick="openProductModal(${prod.id})">${actionLabel}</button>
       </article>
@@ -384,17 +548,20 @@ function updateModalBadge() {
 }
 
 function openProductModal(id) {
-  const prod = PRODUCTOS.find((p) => p.id === id);
+  const prod = CATALOGO_PRODUCTOS.find((p) => Number(p.id) === Number(id));
   if (!prod) return;
 
   selectedProduct = prod;
+  const esAccesorio = isAccessoryProduct(prod);
   const esCalseta = isOneSizeProduct(prod);
 
-  selectedSize = esCalseta
-    ? "UNITALLA"
-    : Array.isArray(prod.tallas) && prod.tallas.length > 0
-      ? prod.tallas[0]
-      : TODAS_LAS_TALLAS[0];
+  selectedSize = esAccesorio
+    ? "N/A"
+    : esCalseta
+      ? "UNITALLA"
+      : Array.isArray(prod.tallas) && prod.tallas.length > 0
+        ? prod.tallas[0]
+        : TODAS_LAS_TALLAS[0];
   selectedQty = 1;
 
   startModalCarousel(prod);
@@ -414,7 +581,7 @@ function openProductModal(id) {
   modalQtyValue.textContent = selectedQty;
 
   const sizeBlock = modalSizeOptions?.parentElement;
-  if (esCalseta) {
+  if (esAccesorio || esCalseta) {
     if (sizeBlock) sizeBlock.classList.add("hidden");
     modalSizeOptions.innerHTML = "";
   } else {
@@ -454,22 +621,22 @@ function closeProductModal() {
   productModalOverlay.classList.remove("active");
 }
 
-closeModalBtn.addEventListener("click", closeProductModal);
+closeModalBtn?.addEventListener("click", closeProductModal);
 
-productModalOverlay.addEventListener("click", (e) => {
+productModalOverlay?.addEventListener("click", (e) => {
   if (e.target === productModalOverlay) {
     closeProductModal();
   }
 });
 
-modalQtyMinus.addEventListener("click", () => {
+modalQtyMinus?.addEventListener("click", () => {
   if (selectedQty > 1) {
     selectedQty--;
     modalQtyValue.textContent = selectedQty;
   }
 });
 
-modalQtyPlus.addEventListener("click", () => {
+modalQtyPlus?.addEventListener("click", () => {
   selectedQty++;
   modalQtyValue.textContent = selectedQty;
 });
@@ -477,7 +644,7 @@ modalQtyPlus.addEventListener("click", () => {
 // ==========================================
 // CARRITO DE COMPRAS
 // ==========================================
-addToCartBtn.addEventListener("click", () => {
+addToCartBtn?.addEventListener("click", () => {
   if (!selectedProduct || !selectedSize) return;
 
   const estadoTalla = getStockStatus(selectedProduct, selectedSize);
@@ -540,7 +707,7 @@ function renderCart() {
             <button class="cart-remove" onclick="removeFromCart(${idx})">Quitar</button>
           </div>
           <p class="cart-item-meta">
-            Color: ${item.color} | Talla: ${item.talla} — ${formatPrice(item.precio)}
+            Color: ${item.color}${item.talla && item.talla !== "N/A" ? ` | Talla: ${item.talla}` : ""} — ${formatPrice(item.precio)}
           </p>
           <div class="qty-control">
             <button type="button" onclick="updateCartQty(${idx}, -1)">−</button>
@@ -570,7 +737,7 @@ function removeFromCart(idx) {
 }
 
 // Enviar pedido por WhatsApp
-checkoutBtn.addEventListener("click", () => {
+checkoutBtn?.addEventListener("click", () => {
   if (cart.length === 0) return;
 
   let mensaje = "¡Hola *Miri Sport*! Quisiera realizar el siguiente pedido:\n\n";
@@ -582,7 +749,9 @@ checkoutBtn.addEventListener("click", () => {
     total += subtotal;
     mensaje += `${i + 1}. *${item.nombre}* (${item.etiqueta})\n`;
     mensaje += `   • Color: ${item.color}\n`;
-    mensaje += `   • Talla: ${item.talla}\n`;
+    if (item.talla && item.talla !== "N/A") {
+      mensaje += `   • Talla: ${item.talla}\n`;
+    }
     mensaje += `   • Cantidad: ${item.cantidad}\n`;
     mensaje += `   • Subtotal: ${precioUnit > 0 ? `$${subtotal.toFixed(2)}` : "Consultar precio"}\n\n`;
   });
@@ -614,16 +783,19 @@ function closeCart() {
   cartOverlay.classList.remove("active");
 }
 
-menuBtn.addEventListener("click", openMenu);
-closeMenuBtn.addEventListener("click", closeMenu);
-menuOverlay.addEventListener("click", closeMenu);
+menuBtn?.addEventListener("click", openMenu);
+closeMenuBtn?.addEventListener("click", closeMenu);
+menuOverlay?.addEventListener("click", closeMenu);
 
-cartBtn.addEventListener("click", openCart);
-closeCartBtn.addEventListener("click", closeCart);
-cartOverlay.addEventListener("click", closeCart);
+cartBtn?.addEventListener("click", openCart);
+closeCartBtn?.addEventListener("click", closeCart);
+cartOverlay?.addEventListener("click", closeCart);
 
 // Inicializar
-renderMenu();
-renderCategories();
-renderProducts();
-renderCart();
+(async function initApp() {
+  await cargarCatalogoRemoto();
+  renderMenu();
+  renderCategories();
+  renderProducts();
+  renderCart();
+})();
