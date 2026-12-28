@@ -71,6 +71,15 @@ const COLOR_MAP = {
   "negro": "#1c1d20"
 };
 
+function escapeHtml(valor) {
+  return String(valor ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function normalizarCategoriaNombre(cat) {
   const limpio = String(cat || "").trim().toUpperCase();
   if (limpio === "CALSETA" || limpio === "CALSETAS") return "CALCETAS";
@@ -98,7 +107,10 @@ function isOneSizeProduct(prod) {
 function isOfferProduct(prod) {
   const cat = normalizarCategoriaNombre(prod?.categoria);
   const etq = String(prod?.etiqueta || "").trim().toUpperCase();
-  return Boolean(prod?.esOferta) || etq.includes("OFERTA") || cat.includes("OFERTA");
+  const normal = Number(prod?.precioNormal) || 0;
+  const oferta = Number(prod?.precioOferta) || 0;
+  const tieneDescuento = oferta > 0 && normal > 0 && oferta < normal;
+  return Boolean(prod?.esOferta) || tieneDescuento || etq.includes("OFERTA") || cat.includes("OFERTA");
 }
 
 function hasValidPrice(prod) {
@@ -109,6 +121,20 @@ function formatPrice(precio) {
   const num = Number(precio);
   if (!num || Number.isNaN(num) || num <= 0) return "Consultar precio";
   return `$${num.toFixed(2)}`;
+}
+
+function formatPriceHTML(prod) {
+  const precio = Number(prod?.precio) || 0;
+  const normal = Number(prod?.precioNormal) || 0;
+  const oferta = Number(prod?.precioOferta) || 0;
+
+  if (oferta > 0 && normal > oferta) {
+    return `<span style="text-decoration:line-through;color:#888;margin-right:6px;">$${normal.toFixed(2)}</span><strong>$${oferta.toFixed(2)}</strong>`;
+  }
+  if (precio > 0 && normal > precio) {
+    return `<span style="text-decoration:line-through;color:#888;margin-right:6px;">$${normal.toFixed(2)}</span><strong>$${precio.toFixed(2)}</strong>`;
+  }
+  return escapeHtml(formatPrice(precio));
 }
 
 function getStockStatus(prod, talla) {
@@ -145,9 +171,20 @@ function aplicarLimiteGlobalImagenes(listaProductos, limite = IMAGE_LIMIT_BASE) 
     usadas += recortadas.length;
 
     const categoria = normalizarCategoriaNombre(p?.categoria);
-    const esOferta = isOfferProduct(p);
-    let tallas = Array.isArray(p?.tallas) ? p.tallas : [];
+    const precioNormal = Number(p?.precioNormal ?? p?.precio) || 0;
+    const precioOfertaRaw = Number(p?.precioOferta || 0);
+    const tieneDescuento = precioOfertaRaw > 0 && precioNormal > 0 && precioOfertaRaw < precioNormal;
+    const precioBase = Number(p?.precio) || precioNormal;
+    const precioFinal = tieneDescuento ? precioOfertaRaw : precioBase;
 
+    const esOferta = isOfferProduct({
+      ...p,
+      categoria,
+      precioNormal,
+      precioOferta: tieneDescuento ? precioOfertaRaw : null
+    });
+
+    let tallas = Array.isArray(p?.tallas) ? p.tallas : [];
     if (isAccessoryProduct({ categoria })) {
       tallas = [];
     } else if (isOneSizeProduct({ categoria })) {
@@ -159,7 +196,9 @@ function aplicarLimiteGlobalImagenes(listaProductos, limite = IMAGE_LIMIT_BASE) 
       id: Number(p?.id),
       categoria,
       esOferta,
-      precio: Number(p?.precio) || 0,
+      precio: precioFinal,
+      precioNormal,
+      precioOferta: tieneDescuento ? precioOfertaRaw : null,
       tallas,
       mostrarTallas: tallas.length > 0,
       imagen: recortadas[0] || "",
@@ -331,7 +370,7 @@ function renderMenu() {
 
   const linksCategorias = CATEGORIAS_ACTIVAS.map(
     (cat) =>
-      `<li><a href="#catalogo" class="menu-link" data-cat="${cat.nombre}">${cat.nombre}</a></li>`
+      `<li><a href="#catalogo" class="menu-link" data-cat="${escapeHtml(cat.nombre)}">${escapeHtml(cat.nombre)}</a></li>`
   ).join("");
 
   menuLinksContainer.innerHTML = `
@@ -353,10 +392,11 @@ function renderCategories() {
 
   categoriesGrid.innerHTML = CATEGORIAS_ACTIVAS.map((cat) => {
     const hasPhoto = Boolean(cat.imagen);
+    const nombreEsc = escapeHtml(cat.nombre);
     return `
-      <div class="category-card ${hasPhoto ? "has-photo" : ""}" onclick="selectCategory('${cat.nombre}')">
-        ${hasPhoto ? `<img src="${cat.imagen}" alt="${cat.nombre}" loading="lazy" />` : ""}
-        <span class="category-name">${cat.nombre}</span>
+      <div class="category-card ${hasPhoto ? "has-photo" : ""}" onclick="selectCategory('${nombreEsc}')">
+        ${hasPhoto ? `<img src="${escapeHtml(cat.imagen)}" alt="${nombreEsc}" loading="lazy" />` : ""}
+        <span class="category-name">${nombreEsc}</span>
       </div>
     `;
   }).join("");
@@ -366,10 +406,10 @@ function selectCategory(catName) {
   currentCategoryFilter = normalizarCategoriaNombre(catName || "TODAS");
   if (currentCategoryFilter === "TODAS" || currentCategoryFilter === "GENERAL") {
     currentCategoryFilter = "TODAS";
-    activeCategoryBadge.classList.add("hidden");
+    activeCategoryBadge?.classList.add("hidden");
   } else {
-    activeCategoryText.textContent = `Categoría: ${currentCategoryFilter}`;
-    activeCategoryBadge.classList.remove("hidden");
+    if (activeCategoryText) activeCategoryText.textContent = `Categoría: ${currentCategoryFilter}`;
+    activeCategoryBadge?.classList.remove("hidden");
   }
   renderProducts();
   document.getElementById("catalogo")?.scrollIntoView({ behavior: "smooth" });
@@ -419,13 +459,13 @@ function renderProducts() {
 
       return `
       <article class="product-card" style="animation-delay: ${Math.min(idx * 60, 300)}ms;">
-        <div class="product-img-box" onclick="openProductModal(${prod.id})">
-          <img src="${prod.imagen}" alt="${prod.nombre}" loading="lazy" />
+        <div class="product-img-box" onclick="openProductModal(${Number(prod.id)})">
+          <img src="${escapeHtml(prod.imagen)}" alt="${escapeHtml(prod.nombre)}" loading="lazy" />
         </div>
-        <h3 class="product-name">${prod.nombre}</h3>
-        <p class="product-color">Color: ${prod.color}${metaExtra}</p>
-        <p class="product-price">${formatPrice(prod.precio)}</p>
-        <button class="btn-outline" onclick="openProductModal(${prod.id})">${actionLabel}</button>
+        <h3 class="product-name">${escapeHtml(prod.nombre)}</h3>
+        <p class="product-color">Color: ${escapeHtml(prod.color)}${metaExtra}</p>
+        <p class="product-price">${formatPriceHTML(prod)}</p>
+        <button class="btn-outline" onclick="openProductModal(${Number(prod.id)})">${actionLabel}</button>
       </article>
     `;
     })
@@ -476,7 +516,7 @@ function renderModalCarouselSlide() {
 
   modalImgWrap.innerHTML = `
     <div class="modal-carousel" id="modalCarousel">
-      <img id="modalImg" src="${currentSrc}" alt="${selectedProduct?.nombre || ""}" />
+      <img id="modalImg" src="${escapeHtml(currentSrc)}" alt="${escapeHtml(selectedProduct?.nombre || "")}" />
       ${
         hasMultiple
           ? `
@@ -567,7 +607,7 @@ function openProductModal(id) {
   startModalCarousel(prod);
 
   modalTitle.textContent = prod.nombre;
-  modalPrice.textContent = formatPrice(prod.precio);
+  modalPrice.innerHTML = formatPriceHTML(prod);
   modalDesc.textContent = prod.descripcion || "";
   modalColor.textContent = prod.color;
 
@@ -648,6 +688,12 @@ addToCartBtn?.addEventListener("click", () => {
   if (!selectedProduct || !selectedSize) return;
 
   const estadoTalla = getStockStatus(selectedProduct, selectedSize);
+  const precioFinal = Number(selectedProduct.precio) || 0;
+  const precioNormal = Number(selectedProduct.precioNormal) || precioFinal;
+  const precioOferta =
+    selectedProduct.precioOferta && Number(selectedProduct.precioOferta) < precioNormal
+      ? Number(selectedProduct.precioOferta)
+      : null;
 
   const existingIndex = cart.findIndex(
     (item) => item.id === selectedProduct.id && item.talla === selectedSize
@@ -655,12 +701,17 @@ addToCartBtn?.addEventListener("click", () => {
 
   if (existingIndex !== -1) {
     cart[existingIndex].cantidad += selectedQty;
+    cart[existingIndex].precio = precioFinal;
+    cart[existingIndex].precioNormal = precioNormal;
+    cart[existingIndex].precioOferta = precioOferta;
   } else {
     cart.push({
       id: selectedProduct.id,
       nombre: selectedProduct.nombre,
       color: selectedProduct.color,
-      precio: Number(selectedProduct.precio) || 0,
+      precio: precioFinal,
+      precioNormal,
+      precioOferta,
       imagen: selectedProduct.imagen,
       etiqueta: estadoTalla,
       talla: selectedSize,
@@ -697,17 +748,17 @@ function renderCart() {
     .map(
       (item, idx) => `
       <div class="cart-item">
-        <img src="${item.imagen}" alt="${item.nombre}" class="cart-item-img" />
+        <img src="${escapeHtml(item.imagen)}" alt="${escapeHtml(item.nombre)}" class="cart-item-img" />
         <div class="cart-item-info">
           <span class="cart-item-badge ${
             item.etiqueta === "BAJO PEDIDO" ? "on-order" : ""
-          }">${item.etiqueta}</span>
+          }">${escapeHtml(item.etiqueta)}</span>
           <div class="cart-item-top">
-            <span class="cart-item-title">${item.nombre}</span>
+            <span class="cart-item-title">${escapeHtml(item.nombre)}</span>
             <button class="cart-remove" onclick="removeFromCart(${idx})">Quitar</button>
           </div>
           <p class="cart-item-meta">
-            Color: ${item.color}${item.talla && item.talla !== "N/A" ? ` | Talla: ${item.talla}` : ""} — ${formatPrice(item.precio)}
+            Color: ${escapeHtml(item.color)}${item.talla && item.talla !== "N/A" ? ` | Talla: ${escapeHtml(item.talla)}` : ""} — ${formatPriceHTML(item)}
           </p>
           <div class="qty-control">
             <button type="button" onclick="updateCartQty(${idx}, -1)">−</button>
@@ -745,6 +796,7 @@ checkoutBtn?.addEventListener("click", () => {
 
   cart.forEach((item, i) => {
     const precioUnit = Number(item.precio) || 0;
+    const precioNormal = Number(item.precioNormal) || 0;
     const subtotal = precioUnit * item.cantidad;
     total += subtotal;
     mensaje += `${i + 1}. *${item.nombre}* (${item.etiqueta})\n`;
@@ -753,6 +805,9 @@ checkoutBtn?.addEventListener("click", () => {
       mensaje += `   • Talla: ${item.talla}\n`;
     }
     mensaje += `   • Cantidad: ${item.cantidad}\n`;
+    if (precioNormal > precioUnit && precioUnit > 0) {
+      mensaje += `   • Precio oferta: $${precioUnit.toFixed(2)} (antes $${precioNormal.toFixed(2)})\n`;
+    }
     mensaje += `   • Subtotal: ${precioUnit > 0 ? `$${subtotal.toFixed(2)}` : "Consultar precio"}\n\n`;
   });
 
