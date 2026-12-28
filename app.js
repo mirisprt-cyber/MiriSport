@@ -1,5 +1,5 @@
 // URL de Google Apps Script (Web App /exec)
-const SHEET_API_URL = "https://script.google.com/macros/s/AKfycbwmJetlz41jPS1NOX-LB1zzF2DsqvxiUXO9bhzaPWSg5IbMmluhonOaE4qWZ6EOSQZ7Cg/exec";
+const SHEET_API_URL = "https://script.google.com/macros/s/AKfycbzvUm_fB0v3_tdvlBi0YUVKQy0DxXV_aLV2ADNUo6ZP-TIYjhI2i3mbZ2Lch4s5gsJB4g/exec";
 
 // Número de WhatsApp (con código de país de El Salvador: 503)
 const WHATSAPP_NUMBER = "50376123058";
