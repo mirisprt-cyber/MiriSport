@@ -11,7 +11,7 @@
   --bg-soft: #faf5f7;
 }
 
-- {
+*, *::before, *::after {
   box-sizing: border-box;
   margin: 0;
   padding: 0;
@@ -175,7 +175,7 @@ body {
   font-weight: 700;
 }
 
-/* CATEGORÍAS (SOLO CONJUNTOS CON FOTO 13.JPEG) */
+/* CATEGORÍAS */
 .categories-grid {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
@@ -333,7 +333,7 @@ body {
   background-color: var(--bg-soft);
   overflow: hidden;
   cursor: pointer;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 
 .product-img-box img {
@@ -351,6 +351,7 @@ body {
   font-size: 0.95rem;
   font-weight: 600;
   margin-bottom: 2px;
+  line-height: 1.3;
 }
 
 .product-color {
@@ -362,6 +363,7 @@ body {
 .product-price {
   font-size: 0.95rem;
   font-weight: 700;
+  margin-top: auto;
   margin-bottom: 10px;
 }
 
@@ -682,7 +684,6 @@ body {
   transform: translateY(-1px);
 }
 
-/* Tallas bajo pedido */
 .size-option-btn.size-on-order {
   border-style: dashed;
   color: var(--text-muted);
@@ -788,7 +789,6 @@ body {
   font-size: 0.92rem;
 }
 
-/* ITEM EN CARRITO CON FOTO */
 .cart-item {
   display: flex;
   gap: 12px;
@@ -886,12 +886,63 @@ body {
 }
 
 @media (max-width: 768px) {
+  .header {
+    padding: 12px 14px;
+  }
+
+  .brand-title {
+    font-size: 0.95rem;
+    letter-spacing: 2px;
+  }
+
+  .section {
+    padding: 28px 12px;
+  }
+
   .categories-grid {
     grid-template-columns: repeat(2, 1fr);
+    gap: 10px;
+  }
+
+  .category-card {
+    height: 76px;
+  }
+
+  .filter-btn {
+    padding: 5px 10px;
+    font-size: 0.75rem;
   }
 
   .products-grid {
     grid-template-columns: repeat(2, 1fr);
+    gap: 16px 12px;
+  }
+
+  .product-img-box {
+    margin-bottom: 8px;
+  }
+
+  .product-name {
+    font-size: 0.84rem;
+  }
+
+  .product-color {
+    font-size: 0.74rem;
+  }
+
+  .product-price {
+    font-size: 0.86rem;
+    margin-bottom: 8px;
+  }
+
+  .btn-outline {
+    padding: 8px 6px;
+    font-size: 0.68rem;
+    letter-spacing: 0.5px;
+  }
+
+  .modal-overlay {
+    padding: 10px;
   }
 
   .modal-body {
@@ -900,7 +951,16 @@ body {
 
   .modal-img-wrap img,
   .modal-carousel {
-    min-height: 320px;
-    max-height: 360px;
+    min-height: 260px;
+    max-height: 320px;
+  }
+
+  .modal-info {
+    padding: 20px 18px 22px;
+    gap: 10px;
+  }
+
+  .modal-info h3 {
+    font-size: 1.15rem;
   }
 }
